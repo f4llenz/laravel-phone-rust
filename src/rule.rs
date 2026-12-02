@@ -1,0 +1,146 @@
+use laravel::validation::{Field, RuleError, ValidationRule};
+
+use crate::{Phone, PhoneType};
+
+/// Validates a request field as a phone number.
+///
+/// Without countries, the number must come with its `+` and country code. With countries, a
+/// national number must be valid in one of them, and an international number must belong to
+/// one, unless the rule is [`international`](Self::international). A field next to the phone
+/// named `{field}_country`, such as `phone_country`, adds its value to the countries.
+///
+/// ```
+/// use laravel_phone::PhoneRule;
+///
+/// #[derive(serde::Deserialize, laravel::validation::Validate)]
+/// struct Signup {
+///     #[validate(required, PhoneRule::new().country("NL").country("BE").mobile())]
+///     phone: String,
+/// }
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct PhoneRule {
+    countries: Vec<String>,
+    country_field: Option<String>,
+    international: bool,
+    lenient: bool,
+    types: Vec<PhoneType>,
+    not_types: Vec<PhoneType>,
+}
+
+impl PhoneRule {
+    /// A rule that accepts any valid international number.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a country, as ISO 3166 letters in either case, such as `NL`.
+    #[must_use]
+    pub fn country(mut self, country: impl Into<String>) -> Self {
+        self.countries.push(country.into());
+        self
+    }
+
+    /// Reads a country from this field instead of `{field}_country`. The path is relative to the
+    /// object that holds the phone.
+    #[must_use]
+    pub fn country_field(mut self, field: impl Into<String>) -> Self {
+        self.country_field = Some(field.into());
+        self
+    }
+
+    /// Accepts international numbers from any country. National numbers still need to be valid
+    /// in one of the countries.
+    #[must_use]
+    pub fn international(mut self) -> Self {
+        self.international = true;
+        self
+    }
+
+    /// Only checks that the length is possible, as [`Phone::parse_lenient`] does.
+    #[must_use]
+    pub fn lenient(mut self) -> Self {
+        self.lenient = true;
+        self
+    }
+
+    /// Requires a number of `kind`. Several kinds accept any of them.
+    #[must_use]
+    pub fn kind(mut self, kind: PhoneType) -> Self {
+        self.types.push(kind);
+        self
+    }
+
+    /// Rejects numbers of `kind`.
+    #[must_use]
+    pub fn not_kind(mut self, kind: PhoneType) -> Self {
+        self.not_types.push(kind);
+        self
+    }
+
+    /// Requires a mobile number, or one that may be, as in the US.
+    #[must_use]
+    pub fn mobile(self) -> Self {
+        self.kind(PhoneType::Mobile)
+    }
+
+    /// Requires a fixed line, or one that may be, as in the US.
+    #[must_use]
+    pub fn fixed_line(self) -> Self {
+        self.kind(PhoneType::FixedLine)
+    }
+
+    /// Whether `number` passes, with `field_country` as the value of the country field.
+    #[must_use]
+    pub fn passes(&self, number: &str, field_country: Option<&str>) -> bool {
+        // Unknown codes, such as `UK` or a stray `mobile`, are dropped, so they can't turn away
+        // international numbers as a country list nobody can be in.
+        let countries: Vec<&str> = field_country
+            .into_iter()
+            .chain(self.countries.iter().map(String::as_str))
+            .filter(|country| crate::country_id(country).is_some())
+            .collect();
+        let parsed = if self.lenient {
+            Phone::parse_lenient(number, &countries)
+        } else {
+            Phone::parse(number, &countries)
+        };
+        let Ok(phone) = parsed else {
+            return false;
+        };
+
+        (self.international || countries.is_empty() || phone.is_of_country(&countries))
+            && (self.types.is_empty() || self.types.iter().any(|&kind| phone.is_type(kind)))
+            && !self.not_types.iter().any(|&kind| phone.is_type(kind))
+    }
+}
+
+impl ValidationRule for PhoneRule {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let invalid = || field.reject("The :attribute field must be a valid phone number.");
+        let Some(number) = field.value.and_then(|value| value.as_str()) else {
+            return Err(invalid());
+        };
+        let country_field = self.country_field.clone().unwrap_or_else(|| {
+            let name = field.name.rsplit('.').next().unwrap_or(field.name);
+            format!("{name}_country")
+        });
+
+        // A country field that isn't text, such as a list, fails the number rather than the request.
+        let field_country = match field.get(&country_field) {
+            None => None,
+            Some(value) => match value.as_str() {
+                Some(country) => Some(country),
+                None if value.is_null() => None,
+                None => return Err(invalid()),
+            },
+        };
+
+        if self.passes(number, field_country) {
+            Ok(())
+        } else {
+            Err(invalid())
+        }
+    }
+}

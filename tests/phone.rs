@@ -1,0 +1,208 @@
+//! Parsing, formatting and types, with the cases laravel-phone's users have run into.
+
+use laravel_phone::{Error, Phone, PhoneRule, PhoneType};
+
+#[test]
+fn national_numbers_read_in_the_first_country_they_are_valid_in() {
+    let phone = Phone::parse("012/34.56.78", &["NL", "be"]).unwrap();
+
+    assert_eq!(phone.e164(), "+3212345678");
+    assert_eq!(phone.international(), "+32 12 34 56 78");
+    assert_eq!(phone.national(), "012 34 56 78");
+    assert_eq!(phone.rfc3966(), "tel:+32-12-34-56-78");
+    assert_eq!(phone.country(), Some("BE"));
+    assert_eq!(phone.calling_code(), 32);
+
+    assert_eq!(Phone::parse("012345678", &["NL", "DE"]), Err(Error::Invalid));
+    assert_eq!(Phone::parse("012345678", &[]), Err(Error::NoCountry));
+    assert_eq!(Phone::parse("012345678", &["UK", "AQ"]), Err(Error::NoCountry));
+    assert_eq!(Phone::parse("foo", &["NL"]), Err(Error::NotANumber));
+}
+
+#[test]
+fn international_numbers_keep_their_own_country() {
+    // A country hint mustn't strip a national prefix from a number with its code: phonenumber
+    // 0.3 turns +33 1 42 76 49 78 read in the US into +33 42 76 49 78.
+    let french = Phone::parse("+33 1 42 76 49 78", &["US"]).unwrap();
+    assert_eq!(french.e164(), "+33142764978");
+    assert_eq!(french.country(), Some("FR"));
+
+    // +1 belongs to several countries; the number decides which.
+    assert_eq!(Phone::parse("+1 613 555 0123", &[]).unwrap().country(), Some("CA"));
+    assert_eq!(Phone::parse("+1 650 253 0000", &[]).unwrap().country(), Some("US"));
+
+    assert_eq!(Phone::parse("+321234", &[]), Err(Error::Invalid));
+    assert!(Phone::parse("+12345678901234", &[]).is_err());
+}
+
+#[test]
+fn a_shared_calling_code_reads_only_in_its_own_country() {
+    // 613 is a Canadian area code: in a US-only list it's invalid, with Canada it's Canadian.
+    assert_eq!(Phone::parse("613 555 0123", &["US"]), Err(Error::Invalid));
+    assert_eq!(
+        Phone::parse("613 555 0123", &["US", "CA"]).unwrap().country(),
+        Some("CA")
+    );
+}
+
+#[test]
+fn equal_numbers_are_equal_however_they_are_written() {
+    let one = Phone::parse("06 12345678", &["NL"]).unwrap();
+    let two: Phone = "+31 (0)6-1234 5678".parse().unwrap();
+    let three: Phone = "+31612345679".parse().unwrap();
+
+    assert_eq!(one, two);
+    assert_ne!(one, three);
+    assert_eq!(one.to_string(), "+31612345678");
+}
+
+#[test]
+fn extensions_stay_out_of_e164() {
+    let phone: Phone = "+31 20 123 4567 ext. 12".parse().unwrap();
+
+    assert_eq!(phone.e164(), "+31201234567");
+    assert_eq!(phone.extension(), Some("12"));
+    assert_eq!(phone.rfc3966(), "tel:+31-20-123-4567;ext=12");
+}
+
+#[test]
+fn types_treat_fixed_line_or_mobile_as_both() {
+    let dutch_mobile = Phone::parse("06 12345678", &["NL"]).unwrap();
+    let dutch_line = Phone::parse("020 123 4567", &["NL"]).unwrap();
+    let american: Phone = "+1 650 253 0000".parse().unwrap();
+    let freephone = Phone::parse("0800 0123", &["NL"]).unwrap();
+
+    assert!(dutch_mobile.is_mobile() && !dutch_mobile.is_type(PhoneType::FixedLine));
+    assert!(!dutch_line.is_mobile() && dutch_line.is_type(PhoneType::FixedLine));
+    assert_eq!(american.number_type(), PhoneType::FixedLineOrMobile);
+    assert!(american.is_mobile() && american.is_type(PhoneType::FixedLine));
+    assert_eq!(freephone.number_type(), PhoneType::TollFree);
+
+    assert_eq!("FIXED_LINE".parse(), Ok(PhoneType::FixedLine));
+    assert_eq!("landline".parse::<PhoneType>(), Err(()));
+    assert_eq!(PhoneType::FixedLineOrMobile.to_string(), "fixed_line_or_mobile");
+    assert_eq!(serde_json::to_string(&PhoneType::TollFree).unwrap(), r#""toll_free""#);
+}
+
+#[test]
+fn lenient_parsing_checks_the_length_only() {
+    // A length Australia's numbers have, in no range it has handed out.
+    assert_eq!(Phone::parse("12345678", &["AU"]), Err(Error::Invalid));
+    assert_eq!(Phone::parse_lenient("12345678", &["AU"]).unwrap().country(), Some("AU"));
+    assert_eq!(Phone::parse_lenient("123", &["AU"]), Err(Error::Invalid));
+
+    // With its country code too.
+    assert_eq!(Phone::parse("+61 1234 5678", &[]), Err(Error::Invalid));
+    assert_eq!(
+        Phone::parse_lenient("+61 1234 5678", &[]).unwrap().country(),
+        Some("AU")
+    );
+    assert_eq!(Phone::parse_lenient("+61 123", &[]), Err(Error::Invalid));
+
+    // A country the number is valid in wins over an earlier one where it's only possible.
+    // 0470 12 34 56 has a Dutch length, but only Belgium hands it out.
+    assert_eq!(
+        Phone::parse_lenient("0470 12 34 56", &["NL", "BE"]).unwrap().country(),
+        Some("BE")
+    );
+}
+
+#[test]
+fn equal_phones_hash_alike() {
+    let phones: std::collections::HashSet<Phone> = [
+        Phone::parse("06 12345678", &["NL"]).unwrap(),
+        "+31612345678".parse().unwrap(),
+        "+31612345679".parse().unwrap(),
+    ]
+    .into();
+
+    assert_eq!(phones.len(), 2);
+}
+
+#[test]
+fn freephone_numbers_belong_to_no_country() {
+    let freephone: Phone = "+800 1234 5678".parse().unwrap();
+
+    assert_eq!(freephone.country(), None);
+    assert!(!freephone.is_of_country(&["NL"]));
+    assert!(!PhoneRule::new().country("NL").passes("+800 1234 5678", None));
+    assert!(PhoneRule::new().passes("+800 1234 5678", None));
+}
+
+#[test]
+fn mobile_dialing_uses_national_digits_at_home_only() {
+    let belgian = Phone::parse("012/34.56.78", &["BE"]).unwrap();
+
+    assert_eq!(belgian.format_for_mobile_dialing("BE").unwrap(), "012345678");
+    assert_eq!(belgian.format_for_mobile_dialing("nl").unwrap(), "+3212345678");
+    assert_eq!(
+        belgian.format_for_country("UK"),
+        Err(Error::UnknownCountry("UK".into()))
+    );
+}
+
+#[test]
+fn phones_serialize_as_e164() {
+    let phone = Phone::parse("06 12345678", &["NL"]).unwrap();
+
+    assert_eq!(serde_json::to_string(&phone).unwrap(), r#""+31612345678""#);
+    assert_eq!(serde_json::from_str::<Phone>(r#""+31612345678""#).unwrap(), phone);
+    assert!(serde_json::from_str::<Phone>(r#""0612345678""#).is_err());
+}
+
+#[test]
+fn the_rule_combines_countries_types_and_international() {
+    let dutch = PhoneRule::new().country("NL");
+
+    assert!(dutch.passes("06 12345678", None));
+    assert!(dutch.passes("+31 6 12345678", None));
+    assert!(!dutch.passes("+32 470 12 34 56", None));
+    assert!(dutch.clone().international().passes("+32 470 12 34 56", None));
+    assert!(!dutch.clone().international().passes("012 34 56 78", None));
+
+    // The country field adds to the rule's countries.
+    assert!(dutch.passes("012 34 56 78", Some("be")));
+    assert!(dutch.passes("06 12345678", Some("BE")));
+    // A country field can't add a type constraint.
+    assert!(dutch.passes("020 123 4567", Some("mobile")));
+
+    assert!(PhoneRule::new().passes("+1 650 253 0000", None));
+    assert!(!PhoneRule::new().passes("0612345678", None));
+    assert!(!dutch.clone().mobile().passes("020 123 4567", None));
+    assert!(dutch.clone().not_kind(PhoneType::Mobile).passes("020 123 4567", None));
+    assert!(
+        !PhoneRule::new()
+            .not_kind(PhoneType::Mobile)
+            .passes("+1 650 253 0000", None)
+    );
+
+    let australian = PhoneRule::new().country("AU");
+    assert!(!australian.passes("12345678", None));
+    assert!(australian.lenient().passes("12345678", None));
+}
+
+#[test]
+fn the_rule_requires_any_of_its_kinds() {
+    let dutch = PhoneRule::new().country("NL");
+
+    assert!(!dutch.clone().fixed_line().passes("06 12345678", None));
+    assert!(dutch.clone().fixed_line().passes("020 123 4567", None));
+    assert!(PhoneRule::new().fixed_line().passes("+1 650 253 0000", None));
+
+    assert!(!dutch.clone().mobile().passes("0800 0123", None));
+    assert!(
+        dutch
+            .kind(PhoneType::TollFree)
+            .kind(PhoneType::Mobile)
+            .passes("0800 0123", None)
+    );
+}
+
+#[test]
+fn the_rule_skips_country_codes_it_doesnt_know() {
+    // Unknown codes neither read national numbers nor turn international ones away.
+    assert!(PhoneRule::new().passes("+31 6 12345678", Some("mobile")));
+    assert!(PhoneRule::new().country("UK").passes("+44 7400 123456", None));
+    assert!(!PhoneRule::new().country("UK").passes("07400 123456", None));
+    assert!(PhoneRule::new().country("NL").passes("06 12345678", Some("  ")));
+}

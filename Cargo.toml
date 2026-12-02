@@ -1,0 +1,44 @@
+[package]
+name = "laravel-phone-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Phone number validation, formatting and database columns for Laravel for Rust"
+authors = ["Mischa Sigtermans"]
+license = "MIT"
+repository = "https://github.com/mischasigtermans/laravel-phone-rust"
+documentation = "https://docs.rs/laravel-phone-rust"
+readme = "README.md"
+keywords = ["phone", "laravel", "validation", "e164", "libphonenumber"]
+categories = ["web-programming", "parser-implementations"]
+include = ["/src/", "/tests/", "/clippy.toml", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+
+[lib]
+name = "laravel_phone"
+
+[package.metadata.docs.rs]
+features = ["database", "laravel/database-sqlite"]
+
+[features]
+# `Phone` as a database column. The application's database driver feature on laravel-rust, such
+# as `database-sqlite`, completes it.
+database = ["laravel/database"]
+
+[dependencies]
+laravel = { package = "laravel-rust", version = "0.1.2", default-features = false }
+phonenumber = "0.3.10"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+laravel = { package = "laravel-rust", version = "0.1.2", default-features = false, features = ["database-sqlite"] }
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Keep the validation rule in the framework's async trait syntax.
+unused_async_trait_impl = "allow"
