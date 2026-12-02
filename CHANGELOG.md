@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.2.0] - 2026-12-02
 
 **Added**
 - `PhoneRule::only_countries`, so the request can't add a country.
