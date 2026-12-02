@@ -6,14 +6,14 @@ All notable changes to this project are documented in this file.
 
 **Added**
 - `PhoneRule::only_countries`, which keeps the request's country field from adding a country.
-- `tel:` URIs, such as `tel:+31-20-123-4567;ext=12`, parse. Every parameter must follow RFC 3966, `phone-context`, `ext` and `isub` may each come once, and a `phone-context` must be a `+` number or a domain name. An extension after the `phone-context` is kept.
+- `tel:` URIs, such as `tel:+31-20-123-4567;ext=12`, parse. Every parameter must follow RFC 3966, `phone-context`, `ext` and `isub` may each come once, and a `phone-context` must be a `+` number or a domain name. An extension after the `phone-context` is kept. A URI without subscriber digits fails.
 
 **Changed**
 - `PhoneRule::country` with a code that isn't one, such as `UK`, fails every number instead of being skipped.
 - Reading a `Phone` from JSON or a column takes E.164 digits as written and checks the length is possible, as `parse_lenient` does, so every phone written reads back the same.
 - `format_for_mobile_dialing` and `format_for_country` dial North American numbers with the leading 1 within their own country too.
 - `+999123456` and other unknown calling codes fail with `Error::Invalid`.
-- `PhoneRule` needs the whole field to be a number, so `invoice +31 6 12345678` fails. It reads the punctuation the parser reads, such as the U+2010 hyphen, and vanity numbers such as `+1-800-FLOWERS`. `Phone::parse` still pulls the number out of text.
+- `PhoneRule` needs the whole field to be a number, so `invoice +31 6 12345678` fails. It reads the punctuation the parser reads, such as the U+2010 hyphen, and vanity numbers such as `+1-800-FLOWERS`, and two digits alone, such as `12`. `Phone::parse` still pulls the number out of text.
 - `format_for_mobile_dialing` follows libphonenumber for Brazil, Mexico, Chile and Uzbekistan, and is empty where a phone can't dial the number.
 - A leniently parsed number that's only possible takes the first country sharing its calling code whose numbers can have its length, on parse and on read.
 - Text longer than 250 characters isn't read.

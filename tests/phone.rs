@@ -456,6 +456,10 @@ fn the_rule_wants_the_whole_field_to_be_a_number() {
     assert!(rule.passes("tel:+31-20-123-4567;ext=12", None));
     assert!(PhoneRule::new().country("NL").passes("020/123 4567", None));
 
+    // Two digits alone are a number; validity is the parser's.
+    assert!(PhoneRule::new().country("DE").lenient().passes("12", None));
+    assert!(!PhoneRule::new().country("DE").lenient().passes("12 ok", None));
+
     let long = format!("+31612345678{}", " ".repeat(250));
     assert_eq!(Phone::parse(&long, &[]), Err(Error::NotANumber));
     assert!(!rule.passes(&long, None));
@@ -525,6 +529,7 @@ fn tel_uri_parameters_follow_rfc_3966() {
         "tel:+31201234567;ext=1a",
         "tel:+31201234567;isub=1;isub=2",
         "tel:+31201234567;",
+        "tel:;phone-context=+31612345678",
         "tel:+31201234567;foo=a b",
     ] {
         assert_eq!(Phone::parse(uri, &["NL"]), Err(Error::NotANumber), "{uri}");

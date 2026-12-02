@@ -74,11 +74,11 @@ static EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
 /// without the `x` it also counts, which an extension reads instead.
 const PUNCTUATION: &str = r"\-\u{2010}-\u{2015}\u{2212}\u{30FC}\u{FF0D}-\u{FF0F} \u{A0}\u{AD}\u{200B}\u{2060}\u{3000}()\u{FF08}\u{FF09}\u{FF3B}\u{FF3D}.\[\]/~\u{2053}\u{223C}\u{FF5E}";
 
-/// A number written on its own: libphonenumber's `VALID_PHONE_NUMBER`, a `+`, at least three
+/// A number written on its own: libphonenumber's `VALID_PHONE_NUMBER`, two digits alone, or a `+`, at least three
 /// digits with punctuation between them, and letters for a vanity number such as `FLOWERS`.
 static WRITTEN_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"^[+＋]?(?:[{PUNCTUATION}]*\d){{3,}}[{PUNCTUATION}\da-zA-Z]*$"
+        r"^(?:\d{{2}}|[+＋]?(?:[{PUNCTUATION}]*\d){{3,}}[{PUNCTUATION}\da-zA-Z]*)$"
     ))
     .expect("the pattern compiles")
 });
@@ -246,6 +246,9 @@ fn from_tel_uri(text: &str) -> Result<String, Error> {
 
     let mut parts = text[start..].split(';');
     let number = parts.next().unwrap_or_default();
+    if !number.chars().any(|c| c.is_ascii_digit()) {
+        return Err(Error::NotANumber);
+    }
     let (mut context, mut extension, mut subaddress) = (None, None, None);
 
     for parameter in parts {
