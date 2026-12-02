@@ -79,7 +79,7 @@ struct Signup {
 - A country the rule is given that isn't a code, such as `.country("UK")`, fails every number, so a typo can't open the rule up.
 - `.mobile()`, `.fixed_line()`, `.kind(PhoneType::TollFree)` and `.not_kind(...)` check the kind of line.
 - `.lenient()` only checks the length, as `Phone::parse_lenient` does. A country the number is valid in still wins.
-- The whole field must be the number: digits, spaces, `+`, brackets, dashes, dots and slashes, with an extension or as a `tel:` URI. `invoice +31 6 12345678` fails, though `Phone::parse` pulls the number out of it, as libphonenumber does.
+- The whole field must be the number: digits with the punctuation the parser reads, such as spaces, dashes, dots, slashes and brackets, an optional `+`, a vanity word such as `+1-800-FLOWERS`, and an extension, or a `tel:` URI with valid RFC 3966 parameters. `invoice +31 6 12345678` fails, though `Phone::parse` pulls the number out of it, as libphonenumber does.
 
 A failed number gets `The :attribute field must be a valid phone number.`
 
@@ -101,7 +101,7 @@ pub struct Contact {
 }
 ```
 
-It serializes to JSON as the same E.164 string. Reading one back, from JSON or a column, only checks the length is possible, as `parse_lenient` does, so a leniently parsed phone reads back. Validate input with `PhoneRule` or `Phone::parse`.
+It serializes to JSON as the same E.164 string. Reading one back, from JSON or a column, takes the E.164 digits as written and only checks the length is possible, as `parse_lenient` does, so every phone written reads back the same. Validate input with `PhoneRule` or `Phone::parse`.
 
 ### Formatting for another country
 

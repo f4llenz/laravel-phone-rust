@@ -10,9 +10,9 @@ use crate::{Phone, PhoneType};
 /// named `{field}_country`, such as `phone_country`, adds its value to the countries, unless
 /// the rule is [`only_countries`](Self::only_countries).
 ///
-/// The whole field must be the number: digits, spaces, `+`, brackets, dashes, dots and slashes,
-/// with an extension or as a `tel:` URI. Text around it, such as `invoice +31 6 12345678`, fails,
-/// though [`Phone::parse`] would pull the number out of it.
+/// The whole field must be the number: digits with the punctuation the parser reads, an optional
+/// `+`, a vanity word such as `FLOWERS`, and an extension, or a `tel:` URI. Text around it, such
+/// as `invoice +31 6 12345678`, fails, though [`Phone::parse`] would pull the number out of it.
 ///
 /// A country the phone data doesn't know, such as `UK` instead of `GB`, fails every number, so a
 /// typo can't open the rule up.

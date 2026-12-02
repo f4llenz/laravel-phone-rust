@@ -182,6 +182,16 @@ impl Phone {
         Self::possible(parsed)
     }
 
+    /// A number as [`Deserialize`] reads it: E.164 digits as written, other text leniently.
+    fn read_stored(text: &str) -> Result<Self, Error> {
+        match text.strip_prefix('+') {
+            Some(digits) if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) => {
+                Self::with_code(&parser::parse_e164(digits)?, true)
+            }
+            _ => Self::parse_lenient(text, &[]),
+        }
+    }
+
     /// A number whose length is possible, in the country it reads back in.
     fn possible(parsed: &Parsed) -> Result<Self, Error> {
         let metadata = parser::possible_region(parsed.code, &parsed.national).ok_or(Error::Invalid)?;
@@ -445,23 +455,25 @@ impl Serialize for Phone {
     }
 }
 
-/// Reads a number with its `+` and country code whose length is possible, as
-/// [`Phone::parse_lenient`] does, so a phone that was parsed leniently reads back. Validate input
-/// with [`Phone::parse`] or [`PhoneRule`] instead.
+/// Reads E.164 text, such as `+61012345678`, digit for digit: the calling code is split off and
+/// the rest is the national number as written, never stripped of a national prefix again. The
+/// number must be valid or, as with [`Phone::parse_lenient`], of a possible length, so every
+/// phone that serializes reads back the same. Other text, such as `+31 6 12345678`, reads as
+/// `parse_lenient` reads it. Validate input with [`Phone::parse`] or [`PhoneRule`] instead.
 impl<'de> Deserialize<'de> for Phone {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let number = Cow::<str>::deserialize(deserializer)?;
 
-        Phone::parse_lenient(&number, &[]).map_err(serde::de::Error::custom)
+        Phone::read_stored(&number).map_err(serde::de::Error::custom)
     }
 }
 
-/// Reads a column of E.164 text as [`Deserialize`] does, so a phone that was parsed leniently
-/// reads back. Text without a `+`, or of a length no number has, fails the read.
+/// Reads a column of E.164 text as [`Deserialize`] does, so every phone written reads back the
+/// same. Text without a `+`, or of a length no number has, fails the read.
 #[cfg(feature = "database")]
 impl Decode for Phone {
     fn decode(row: &AnyRow, index: usize) -> laravel::Result<Self> {
-        Ok(Phone::parse_lenient(&String::decode(row, index)?, &[])?)
+        Ok(Phone::read_stored(&String::decode(row, index)?)?)
     }
 }
 

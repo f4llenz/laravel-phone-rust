@@ -69,6 +69,13 @@ async fn a_phone_column_holds_e164_text() -> laravel::Result<()> {
             assert_eq!(contacts[3].phone.as_ref(), Some(&kazakh));
             assert_eq!(contacts[3].phone.as_ref().and_then(Phone::country), Some("KZ"));
 
+            // A leading zero that's part of the number isn't stripped again on the way back.
+            let zero = Phone::parse_lenient("0012345678", &["AU"]).unwrap();
+            assert_eq!(zero.e164(), "+61012345678");
+            create!(Contact { phone: zero.clone() }).await?;
+            let contacts = Contact::query().order_by(Contact::id).get().await?;
+            assert_eq!(contacts[4].phone.as_ref().map(Phone::e164).as_deref(), Some("+61012345678"));
+
             // Text that isn't an international number fails the read instead of panicking.
             laravel::db::default_connection()?
                 .query("UPDATE contacts SET phone = '0612345678' WHERE id = 1")

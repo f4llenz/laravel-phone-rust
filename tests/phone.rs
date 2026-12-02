@@ -475,3 +475,105 @@ fn mobile_dialing_is_empty_where_a_phone_cant_dial_the_number() {
     assert_eq!(kazakh.format_for_mobile_dialing("KZ").unwrap(), "");
     assert_eq!(kazakh.format_for_mobile_dialing("BE").unwrap(), "");
 }
+
+#[test]
+fn every_phone_reads_back_as_written() {
+    let zero = Phone::parse_lenient("0012345678", &["AU"]).unwrap();
+    assert_eq!(zero.e164(), "+61012345678");
+    let read: Phone = serde_json::from_str(r#""+61012345678""#).unwrap();
+    assert_eq!(read.e164(), "+61012345678");
+
+    // Prefixes and lengths across countries with national prefixes 0, 8 and 1, shared calling
+    // codes and significant leading zeros.
+    let countries = [
+        "AU", "NL", "BE", "DE", "GB", "JE", "IT", "VA", "RU", "KZ", "US", "CA", "BR", "AR", "MX", "JP", "ID", "FR",
+        "LT", "BJ", "RW", "FI", "AX", "NO", "SJ", "IN", "CN", "HU", "CO", "NZ",
+    ];
+    let mut checked = 0;
+    for country in countries {
+        for prefix in ["", "0", "00", "8", "1", "06", "021", "90"] {
+            for length in 1..=15 {
+                let input = format!("{prefix}{}", &"234567891234567"[..length]);
+                for phone in [
+                    Phone::parse(&input, &[country]),
+                    Phone::parse_lenient(&input, &[country]),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let json = serde_json::to_string(&phone).unwrap();
+                    let read: Phone = serde_json::from_str(&json)
+                        .unwrap_or_else(|error| panic!("{input} in {country}: {json} doesn't read back: {error}"));
+                    assert_eq!(read.e164(), phone.e164(), "{input} in {country}");
+                    assert_eq!(read.country(), phone.country(), "{input} in {country}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 1000, "only {checked} phones parsed");
+}
+
+#[test]
+fn tel_uri_parameters_follow_rfc_3966() {
+    for uri in [
+        "tel:+31612345678;not a parameter",
+        "tel:0201234567;phone-context=+31;phone-context=@!",
+        "tel:0201234567;phone-context=+31;phone-context=+31",
+        "tel:+31201234567;ext=12;ext=13",
+        "tel:+31201234567;ext=",
+        "tel:+31201234567;ext=1a",
+        "tel:+31201234567;isub=1;isub=2",
+        "tel:+31201234567;",
+        "tel:+31201234567;foo=a b",
+    ] {
+        assert_eq!(Phone::parse(uri, &["NL"]), Err(Error::NotANumber), "{uri}");
+        assert!(!PhoneRule::new().country("NL").passes(uri, None), "{uri}");
+    }
+
+    // Well-formed parameters the parser doesn't use are ignored.
+    let phone = Phone::parse("tel:+31-20-123-4567;isub=12;foo=bar;flag", &[]).unwrap();
+    assert_eq!(phone.e164(), "+31201234567");
+    assert!(PhoneRule::new().passes("tel:+31-20-123-4567;isub=12;foo=bar;flag", None));
+
+    // An extension after the phone context is kept.
+    let after = Phone::parse("tel:020-123-4567;phone-context=+31;ext=12", &[]).unwrap();
+    assert_eq!(after.e164(), "+31201234567");
+    assert_eq!(after.extension(), Some("12"));
+    let before = Phone::parse("tel:020-123-4567;ext=1-2;phone-context=+31", &[]).unwrap();
+    assert_eq!(before.extension(), Some("12"));
+}
+
+#[test]
+fn the_rule_reads_punctuation_and_vanity_numbers_as_the_parser_does() {
+    let rule = PhoneRule::new();
+
+    for number in [
+        "+31 6\u{2010}12345678",
+        "+31\u{3000}6\u{FF0D}12345678",
+        "+1-800-FLOWERS",
+        "+1 800 flowers",
+    ] {
+        assert!(Phone::parse(number, &[]).is_ok(), "{number}");
+        assert!(rule.passes(number, None), "{number}");
+    }
+    assert_eq!(Phone::parse("+1-800-FLOWERS", &[]).unwrap().e164(), "+18003569377");
+
+    for prose in [
+        "invoice +31612345678",
+        "+31612345678@@",
+        "+31612345678 ok",
+        "call +1-800-FLOWERS",
+    ] {
+        assert!(!rule.passes(prose, None), "{prose}");
+    }
+}
+
+#[test]
+fn a_carrier_code_is_kept_after_the_calling_code() {
+    let brazilian = Phone::parse("55 021 11 2345-6789", &["BR"]).unwrap();
+
+    assert_eq!(brazilian.e164(), "+551123456789");
+    assert_eq!(brazilian.national(), "0 21 (11) 2345-6789");
+    assert_eq!(brazilian.format_for_mobile_dialing("BR").unwrap(), "0211123456789");
+}

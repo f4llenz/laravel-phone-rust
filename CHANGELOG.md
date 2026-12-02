@@ -6,14 +6,14 @@ All notable changes to this project are documented in this file.
 
 **Added**
 - `PhoneRule::only_countries`, which keeps the request's country field from adding a country.
-- `tel:` URIs, such as `tel:+31-20-123-4567;ext=12`, parse. A `phone-context` that's neither a `+` number nor a domain name fails.
+- `tel:` URIs, such as `tel:+31-20-123-4567;ext=12`, parse. Every parameter must follow RFC 3966, `phone-context`, `ext` and `isub` may each come once, and a `phone-context` must be a `+` number or a domain name. An extension after the `phone-context` is kept.
 
 **Changed**
 - `PhoneRule::country` with a code that isn't one, such as `UK`, fails every number instead of being skipped.
-- Reading a `Phone` from JSON or a column checks the length is possible, as `parse_lenient` does, so a leniently parsed phone reads back.
+- Reading a `Phone` from JSON or a column takes E.164 digits as written and checks the length is possible, as `parse_lenient` does, so every phone written reads back the same.
 - `format_for_mobile_dialing` and `format_for_country` dial North American numbers with the leading 1 within their own country too.
 - `+999123456` and other unknown calling codes fail with `Error::Invalid`.
-- `PhoneRule` needs the whole field to be a number, so `invoice +31 6 12345678` fails. `Phone::parse` still pulls the number out of text.
+- `PhoneRule` needs the whole field to be a number, so `invoice +31 6 12345678` fails. It reads the punctuation the parser reads, such as the U+2010 hyphen, and vanity numbers such as `+1-800-FLOWERS`. `Phone::parse` still pulls the number out of text.
 - `format_for_mobile_dialing` follows libphonenumber for Brazil, Mexico, Chile and Uzbekistan, and is empty where a phone can't dial the number.
 - A leniently parsed number that's only possible takes the first country sharing its calling code whose numbers can have its length, on parse and on read.
 - Text longer than 250 characters isn't read.
@@ -27,7 +27,7 @@ All notable changes to this project are documented in this file.
 - A lenient Kazakh number, such as `12345` with `KZ`, reads back from JSON and a column.
 - A lenient 17 digit number too large to hold fails with `Error::Invalid` instead of panicking.
 - `extension`, `extensión` and the decomposed accent read as extension words.
-- A carrier code, such as Brazil's `21` in `021 11 2345-6789`, is kept for national formatting and dialing.
+- A carrier code, such as Brazil's `21` in `021 11 2345-6789` or `55 021 11 2345-6789`, is kept for national formatting and dialing.
 - Decimal digits in any script, such as Devanagari, read as digits, so none are dropped.
 
 ## [0.1.0] - 2026-12-02
