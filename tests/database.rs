@@ -62,6 +62,13 @@ async fn a_phone_column_holds_e164_text() -> laravel::Result<()> {
             let contacts = Contact::query().order_by(Contact::id).get().await?;
             assert_eq!(contacts[2].phone.as_ref(), Some(&lenient));
 
+            // So does one whose calling code another country shares.
+            let kazakh = Phone::parse_lenient("12345", &["KZ"]).unwrap();
+            create!(Contact { phone: kazakh.clone() }).await?;
+            let contacts = Contact::query().order_by(Contact::id).get().await?;
+            assert_eq!(contacts[3].phone.as_ref(), Some(&kazakh));
+            assert_eq!(contacts[3].phone.as_ref().and_then(Phone::country), Some("KZ"));
+
             // Text that isn't an international number fails the read instead of panicking.
             laravel::db::default_connection()?
                 .query("UPDATE contacts SET phone = '0612345678' WHERE id = 1")

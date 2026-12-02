@@ -152,13 +152,13 @@ impl Phone {
             match parser::valid_region(parsed.code, &parsed.national) {
                 // Valid, and valid in this country: +1 and +39 numbers belong to several.
                 Some(metadata) if metadata.id() == hint.id() => {
-                    return Ok(Self::new(&parsed, country_of(metadata)));
+                    return Self::new(&parsed, country_of(metadata));
                 }
                 // Lenient parsing settles for a possible length only when no country has the
                 // number in a range it handed out, so a Dutch mobile stays Dutch with Germany
-                // listed first.
+                // listed first. Its country is the one it reads back with.
                 None if lenient && possible.is_none() && parser::is_possible(hint, &parsed.national) => {
-                    possible = Some(Self::new(&parsed, country_of(hint)));
+                    possible = Self::possible(&parsed).ok();
                 }
                 // Invalid, or handed out by another country, such as a Canadian number read in
                 // the US.
@@ -170,23 +170,35 @@ impl Phone {
     }
 
     /// A number with its calling code. An invalid number has no country of its own, so lenient
-    /// parsing gives it its code's main one.
+    /// parsing gives it the first country sharing its code whose numbers can have its length.
     fn with_code(parsed: &Parsed, lenient: bool) -> Result<Self, Error> {
         if let Some(metadata) = parser::valid_region(parsed.code, &parsed.national) {
-            return Ok(Self::new(parsed, country_of(metadata)));
+            return Self::new(parsed, country_of(metadata));
+        }
+        if !lenient {
+            return Err(Error::Invalid);
         }
 
-        parser::main_metadata(parsed.code)
-            .filter(|metadata| lenient && parser::is_possible(metadata, &parsed.national))
-            .map(|metadata| Self::new(parsed, country_of(metadata)))
-            .ok_or(Error::Invalid)
+        Self::possible(parsed)
     }
 
-    fn new(parsed: &Parsed, country: Option<Id>) -> Self {
-        Self {
-            number: parser::phone_number(parsed.code, &parsed.national, parsed.extension.as_deref()),
+    /// A number whose length is possible, in the country it reads back in.
+    fn possible(parsed: &Parsed) -> Result<Self, Error> {
+        let metadata = parser::possible_region(parsed.code, &parsed.national).ok_or(Error::Invalid)?;
+
+        Self::new(parsed, country_of(metadata))
+    }
+
+    fn new(parsed: &Parsed, country: Option<Id>) -> Result<Self, Error> {
+        Ok(Self {
+            number: parser::phone_number(
+                parsed.code,
+                &parsed.national,
+                parsed.extension.as_deref(),
+                parsed.carrier.as_deref(),
+            )?,
             country,
-        }
+        })
     }
 
     /// The number in E.164, such as `+31612345678`. An extension is left out.
@@ -224,27 +236,75 @@ impl Phone {
         format::for_country(self, known_country(country)?)
     }
 
-    /// The number as a phone in `country` dials it, without spacing or extension: the national
-    /// digits within the country, such as `0612345678`, and E.164 from elsewhere. North American
-    /// numbers dial as E.164 within their own country too.
+    /// The number as a phone in `country` dials it, without spacing or extension, as
+    /// libphonenumber's `formatNumberForMobileDialing` does: the national digits within the
+    /// country, such as `0612345678`, and E.164 from elsewhere. North American numbers dial as
+    /// E.164 within their own country too, and so do Mexican, Chilean and Uzbek fixed lines and
+    /// mobiles.
+    ///
+    /// It's empty when the number can't be dialed from `country`: a number abroad that's only
+    /// possible or can't be called from abroad, such as `+7 751 123 4567` from Kazakhstan, or a
+    /// Brazilian fixed line or mobile within Brazil without the carrier code it needs.
     ///
     /// # Errors
     ///
     /// Fails when `country` isn't a known country code.
     pub fn format_for_mobile_dialing(&self, country: &str) -> Result<String, Error> {
-        let country = known_country(country)?;
+        let from = known_country(country)?;
+        let code = self.calling_code();
+        let national = self.number.national().to_string();
+        let kind = self.number_type();
+        let valid = kind != PhoneType::Unknown;
+        let fixed_or_mobile = matches!(
+            kind,
+            PhoneType::FixedLine | PhoneType::Mobile | PhoneType::FixedLineOrMobile
+        );
+        // An invalid number has no country of its own, so nothing says it can't be dialed.
+        let dialable_from_abroad = !valid
+            || self
+                .country
+                .and_then(|id| DATABASE.by_id(id.as_ref()))
+                .is_none_or(|metadata| parser::is_dialable_from_abroad(metadata, &national));
+        let format = |mode, carrier: Option<&str>| -> Result<String, Error> {
+            let number = parser::phone_number(code, &national, None, carrier)?;
+            Ok(number.format().mode(mode).to_string())
+        };
 
-        // Within North America, E.164 always works, so a phone dials the leading 1 too.
-        if self.country != Some(country) || self.calling_code() == format::NANPA {
-            return Ok(self.e164());
-        }
+        // Like libphonenumber, a country dials nationally the numbers of the main country for
+        // the calling code, so a Vatican phone dials an Italian number nationally.
+        let home = parser::main_metadata(code).is_some_and(|metadata| metadata.id() == from.as_ref());
 
-        let national = parser::phone_number(self.calling_code(), &self.number.national().to_string(), None)
-            .format()
-            .mode(Mode::National)
-            .to_string();
+        let formatted = if home {
+            match from.as_ref() {
+                // Brazilian fixed lines and mobiles need a carrier code within Brazil.
+                "BR" if fixed_or_mobile => match self.number.carrier() {
+                    Some(carrier) => format(Mode::National, Some(carrier.as_ref()))?,
+                    None => String::new(),
+                },
+                _ if code == format::NANPA => {
+                    let long_enough = DATABASE
+                        .by_id(from.as_ref())
+                        .is_some_and(|metadata| !parser::is_too_short(metadata, &national));
+                    let mode = if dialable_from_abroad && long_enough {
+                        Mode::E164
+                    } else {
+                        Mode::National
+                    };
+                    format(mode, None)?
+                }
+                "MX" | "CL" | "UZ" if fixed_or_mobile && dialable_from_abroad => format(Mode::E164, None)?,
+                _ => format(Mode::National, None)?,
+            }
+        } else if valid && dialable_from_abroad {
+            self.e164()
+        } else {
+            String::new()
+        };
 
-        Ok(national.chars().filter(char::is_ascii_digit).collect())
+        Ok(formatted
+            .chars()
+            .filter(|c| c.is_ascii_digit() || matches!(c, '+' | '*' | '#'))
+            .collect())
     }
 
     /// The country the number belongs to, as ISO 3166 letters such as `NL`. Non-geographic
@@ -301,6 +361,22 @@ impl Phone {
     #[must_use]
     pub fn is_mobile(&self) -> bool {
         self.is_type(PhoneType::Mobile)
+    }
+
+    /// Whether the number is only possible, not valid, and its length is possible in one of
+    /// `countries` sharing its calling code. Its country is a guess then, as `+1 234 5678` may be
+    /// American or Canadian.
+    pub(crate) fn is_possible_in(&self, countries: &[&str]) -> bool {
+        let national = self.number.national().to_string();
+
+        parser::valid_region(self.calling_code(), &national).is_none()
+            && countries
+                .iter()
+                .filter_map(|code| country_id(code))
+                .filter_map(|id| DATABASE.by_id(id.as_ref()))
+                .any(|metadata| {
+                    metadata.country_code() == self.calling_code() && parser::is_possible(metadata, &national)
+                })
     }
 
     fn formatted(&self, mode: Mode) -> String {

@@ -347,3 +347,131 @@ fn errors_tell_a_missing_country_from_a_bad_number() {
     assert_eq!(Phone::parse("12", &["US"]), Err(Error::Invalid));
     assert_eq!(Phone::parse("612345678", &[]), Err(Error::NoCountry));
 }
+
+#[test]
+fn seventeen_digit_numbers_fail_instead_of_panicking() {
+    // phonenumber holds national numbers below 2^56, so the next one up can't be held.
+    let largest = Phone::parse_lenient("72057594037927935", &["JP"]).unwrap();
+    assert_eq!(largest.e164(), "+8172057594037927935");
+    assert_eq!(Phone::parse_lenient("72057594037927936", &["JP"]), Err(Error::Invalid));
+    assert_eq!(Phone::parse_lenient("99999999999999999", &["JP"]), Err(Error::Invalid));
+    assert_eq!(Phone::parse_lenient("72057594037927936", &["ID"]), Err(Error::Invalid));
+    assert_eq!(Phone::parse_lenient("+6272057594037927936", &[]), Err(Error::Invalid));
+}
+
+#[test]
+fn a_possible_number_with_a_shared_code_reads_back_in_its_country() {
+    // +7 is Russia's and Kazakhstan's; only Kazakhstan has numbers of 5 or 6 digits.
+    for national in ["12345", "123456"] {
+        let phone = Phone::parse_lenient(national, &["KZ"]).unwrap();
+        assert_eq!(phone.country(), Some("KZ"));
+
+        let json = serde_json::to_string(&phone).unwrap();
+        let read: Phone = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, phone);
+        assert_eq!(read.country(), Some("KZ"));
+    }
+
+    // 7 digits is a local length in the US, which comes first for +1, on parse and on read.
+    let short = Phone::parse_lenient("1234567", &["CA"]).unwrap();
+    let read: Phone = serde_json::from_str(&serde_json::to_string(&short).unwrap()).unwrap();
+    assert_eq!(short.country(), read.country());
+    assert!(PhoneRule::new().country("CA").lenient().passes("1234567", None));
+}
+
+#[test]
+fn extension_words_read_as_libphonenumber_reads_them() {
+    for text in [
+        "+31201234567 extension 12",
+        "+31201234567 extensio\u{301}n 12",
+        "+31201234567 extensión 12",
+    ] {
+        let phone: Phone = text.parse().unwrap();
+        assert_eq!(phone.e164(), "+31201234567");
+        assert_eq!(phone.extension(), Some("12"), "{text}");
+    }
+}
+
+#[test]
+fn a_carrier_code_is_kept() {
+    let brazilian = Phone::parse("021 11 2345-6789", &["BR"]).unwrap();
+
+    assert_eq!(brazilian.e164(), "+551123456789");
+    assert_eq!(brazilian.national(), "0 21 (11) 2345-6789");
+    assert_eq!(brazilian.format_for_mobile_dialing("BR").unwrap(), "0211123456789");
+}
+
+#[test]
+fn digits_in_any_script_read_as_digits() {
+    // A Devanagari zero before an ASCII one is still two zeros: 00 is the international prefix.
+    assert!(Phone::parse("०0612345678", &["NL"]).is_err());
+
+    for text in [
+        "०६१२३४५६७८",
+        "٠٦١٢٣٤٥٦٧٨",
+        "۰۶۱۲۳۴۵۶۷۸",
+        "０６１２３４５６７８",
+        "০৬১২৩৪৫৬৭৮",
+    ] {
+        assert_eq!(Phone::parse(text, &["NL"]).unwrap().e164(), "+31612345678", "{text}");
+    }
+}
+
+#[test]
+fn a_tel_uri_needs_a_valid_phone_context() {
+    assert_eq!(
+        Phone::parse("tel:0201234567;phone-context=@!", &["NL"]),
+        Err(Error::NotANumber)
+    );
+    assert_eq!(
+        Phone::parse("tel:0201234567;phone-context=", &["NL"]),
+        Err(Error::NotANumber)
+    );
+    assert_eq!(
+        Phone::parse("tel:0201234567;phone-context=+", &["NL"]),
+        Err(Error::NotANumber)
+    );
+    assert_eq!(
+        Phone::parse("tel:0201234567;phone-context=example.com", &["NL"])
+            .unwrap()
+            .e164(),
+        "+31201234567"
+    );
+}
+
+#[test]
+fn the_rule_wants_the_whole_field_to_be_a_number() {
+    // Parsing pulls the number out of text, as libphonenumber does.
+    assert_eq!(
+        Phone::parse("invoice +31612345678", &[]).unwrap().e164(),
+        "+31612345678"
+    );
+    assert_eq!(Phone::parse("+31612345678@@", &[]).unwrap().e164(), "+31612345678");
+
+    let rule = PhoneRule::new();
+    assert!(!rule.passes("invoice +31612345678", None));
+    assert!(!rule.passes("+31612345678@@", None));
+    assert!(rule.passes(" +31 (0)6-1234.5678 ", None));
+    assert!(rule.passes("+31 20 123 4567 ext. 12", None));
+    assert!(rule.passes("tel:+31-20-123-4567;ext=12", None));
+    assert!(PhoneRule::new().country("NL").passes("020/123 4567", None));
+
+    let long = format!("+31612345678{}", " ".repeat(250));
+    assert_eq!(Phone::parse(&long, &[]), Err(Error::NotANumber));
+    assert!(!rule.passes(&long, None));
+}
+
+#[test]
+fn mobile_dialing_is_empty_where_a_phone_cant_dial_the_number() {
+    // Brazilian lines need a carrier code within Brazil.
+    let brazilian = Phone::parse("(11) 2345-6789", &["BR"]).unwrap();
+    assert_eq!(brazilian.format_for_mobile_dialing("BR").unwrap(), "");
+    assert_eq!(brazilian.format_for_mobile_dialing("BE").unwrap(), "+551123456789");
+
+    // A Kazakh VoIP number can't be dialed from abroad, and Russia's data rules +7.
+    let kazakh: Phone = "+77511234567".parse().unwrap();
+    assert_eq!(kazakh.country(), Some("KZ"));
+    assert_eq!(kazakh.format_for_mobile_dialing("RU").unwrap(), "87511234567");
+    assert_eq!(kazakh.format_for_mobile_dialing("KZ").unwrap(), "");
+    assert_eq!(kazakh.format_for_mobile_dialing("BE").unwrap(), "");
+}

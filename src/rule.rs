@@ -10,6 +10,10 @@ use crate::{Phone, PhoneType};
 /// named `{field}_country`, such as `phone_country`, adds its value to the countries, unless
 /// the rule is [`only_countries`](Self::only_countries).
 ///
+/// The whole field must be the number: digits, spaces, `+`, brackets, dashes, dots and slashes,
+/// with an extension or as a `tel:` URI. Text around it, such as `invoice +31 6 12345678`, fails,
+/// though [`Phone::parse`] would pull the number out of it.
+///
 /// A country the phone data doesn't know, such as `UK` instead of `GB`, fails every number, so a
 /// typo can't open the rule up.
 ///
@@ -110,6 +114,11 @@ impl PhoneRule {
     /// Whether `number` passes, with `field_country` as the value of the country field.
     #[must_use]
     pub fn passes(&self, number: &str, field_country: Option<&str>) -> bool {
+        // The whole field is the number: text around it, such as `invoice +31 6 12345678`, fails.
+        if !crate::parser::is_written_as_number(number) {
+            return false;
+        }
+
         // A code the rule was given that the data doesn't know, such as `UK`, is a mistake in the
         // code, so the rule fails closed rather than quietly accepting more.
         if self
@@ -139,10 +148,15 @@ impl PhoneRule {
             return false;
         };
 
+        // A lenient number that's only possible belongs to every listed country whose numbers
+        // can have its length, as its own country is a guess.
+        let belongs_to =
+            |countries: &[&str]| phone.is_of_country(countries) || (self.lenient && phone.is_possible_in(countries));
         let belongs = if self.only_countries {
-            self.countries.iter().any(|country| phone.is_of_country(&[country]))
+            let countries: Vec<&str> = self.countries.iter().map(String::as_str).collect();
+            belongs_to(&countries)
         } else {
-            self.international || countries.is_empty() || phone.is_of_country(&countries)
+            self.international || countries.is_empty() || belongs_to(&countries)
         };
 
         belongs

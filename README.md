@@ -79,6 +79,7 @@ struct Signup {
 - A country the rule is given that isn't a code, such as `.country("UK")`, fails every number, so a typo can't open the rule up.
 - `.mobile()`, `.fixed_line()`, `.kind(PhoneType::TollFree)` and `.not_kind(...)` check the kind of line.
 - `.lenient()` only checks the length, as `Phone::parse_lenient` does. A country the number is valid in still wins.
+- The whole field must be the number: digits, spaces, `+`, brackets, dashes, dots and slashes, with an extension or as a `tel:` URI. `invoice +31 6 12345678` fails, though `Phone::parse` pulls the number out of it, as libphonenumber does.
 
 A failed number gets `The :attribute field must be a valid phone number.`
 
@@ -136,7 +137,9 @@ assert!(phone.is_type(PhoneType::FixedLine));
 
 - A number is valid when it's in a range the libphonenumber data says a country has handed out. The data is version 9.0.33. A new range, or a number made up for a test, can be rejected; `parse_lenient` accepts any possible length.
 - `format_for_country` doesn't add carrier codes, which some countries in Latin America dial.
-- `format_for_mobile_dialing` gives the national digits within the number's own country and E.164 from elsewhere, without the extension. North American numbers dial as E.164 everywhere. It doesn't know which numbers a country can't dial from abroad, or the country rules libphonenumber has for Brazil, Mexico, Chile and Uzbekistan.
+- `format_for_mobile_dialing` follows libphonenumber's `formatNumberForMobileDialing`: national digits within the number's own country and E.164 from elsewhere, without the extension. North American numbers, and Mexican, Chilean and Uzbek lines, dial as E.164 at home too. It's an empty string where libphonenumber has no dial string: a Brazilian line within Brazil without a carrier code, or a number that can't be called from abroad, such as Kazakhstan's `+7 751 123 4567`.
+- A number that's only possible, not valid, takes the first country sharing its calling code whose numbers can have its length, so it reads back the same. With `+1`, that's the US: `parse_lenient("1234567", &["CA"])` is American. A lenient rule for `CA` still accepts it.
+- Text longer than 250 characters isn't read, as in libphonenumber.
 - A national number only reads in a country it belongs to. With `US`, the Canadian `613 555 0123` is invalid rather than Canadian, and with `JE` a UK freephone number is too.
 - Non-geographic numbers, such as `+800` freephone numbers, have no country.
 
