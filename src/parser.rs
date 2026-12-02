@@ -1,7 +1,6 @@
-//! Reading a number and its country, as libphonenumber's `parse`, `getRegionCodeForNumber` and
-//! `getNumberType` do. phonenumber 0.3 has the data and the formatting, but its parser strips
-//! national prefixes off valid numbers and its lookups drop significant leading zeros, so this
-//! reads the digits itself and hands phonenumber a number it only has to format.
+//! Reading a number and its country as libphonenumber does. phonenumber 0.3 strips national
+//! prefixes off valid numbers and drops significant leading zeros, so this reads the digits and
+//! hands phonenumber a number it only has to format.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -12,40 +11,24 @@ use regex::{Captures, Regex, RegexBuilder};
 
 use crate::Error;
 
-/// Where the calling code came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Source {
-    /// A `+`.
-    Plus,
-    /// The given country's international prefix, such as `00`.
-    Idd,
-    /// The given country's code, written without a `+`.
-    Number,
-    /// The given country, for a national number.
-    Default,
-}
-
 /// A number split into its calling code and national significant number, leading zeros kept.
-#[derive(Clone, Debug)]
 pub(crate) struct Parsed {
     pub(crate) code: u16,
     pub(crate) national: String,
     pub(crate) extension: Option<String>,
     pub(crate) carrier: Option<String>,
-    pub(crate) source: Source,
+    /// Dialed with the hint country's international prefix, such as `00`.
+    pub(crate) idd: bool,
 }
 
-/// The shortest and longest national significant numbers libphonenumber reads.
 const MIN_NATIONAL: usize = 2;
 const MAX_NATIONAL: usize = 17;
-
-/// The longest text libphonenumber reads.
 const MAX_INPUT: usize = 250;
 
 const SPACES: &str = r" \u{A0}\t";
 const EXTENSION_PUNCTUATION: &str = r"[:\.\u{FF0E}]?";
 
-/// libphonenumber's extension patterns for parsing, matched at the end of the number.
+/// libphonenumber's extension patterns, at the end of the number.
 static EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
     let digits = |max: u8| format!(r"(\p{{Nd}}{{1,{max}}})");
     let explicit = format!(
@@ -70,41 +53,16 @@ static EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the extension pattern compiles")
 });
 
-/// libphonenumber's punctuation between digits, such as spaces, dashes and the U+2010 hyphen,
-/// without the `x` it also counts, which an extension reads instead.
+/// libphonenumber's punctuation between digits, without the `x`, which an extension reads.
 const PUNCTUATION: &str = r"\-\u{2010}-\u{2015}\u{2212}\u{30FC}\u{FF0D}-\u{FF0F} \u{A0}\u{AD}\u{200B}\u{2060}\u{3000}()\u{FF08}\u{FF09}\u{FF3B}\u{FF3D}.\[\]/~\u{2053}\u{223C}\u{FF5E}";
 
-/// A number written on its own: libphonenumber's `VALID_PHONE_NUMBER`, two digits alone, or a `+`, at least three
-/// digits with punctuation between them, and letters for a vanity number such as `FLOWERS`.
+/// libphonenumber's `VALID_PHONE_NUMBER`: two digits alone, or at least three with punctuation
+/// and an optional `+`, and letters for a vanity number such as `FLOWERS`.
 static WRITTEN_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"^(?:\d{{2}}|[+＋]?(?:[{PUNCTUATION}]*\d){{3,}}[{PUNCTUATION}\da-zA-Z]*)$"
     ))
     .expect("the pattern compiles")
-});
-
-/// An RFC 3966 parameter name.
-static PARAMETER_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-zA-Z\d-]+$").expect("the pattern compiles"));
-
-/// An RFC 3966 parameter value.
-static PARAMETER_VALUE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:[a-zA-Z\d\-_.!~*'()\[\]/:&+$]|%[\da-fA-F]{2})+$").expect("the pattern compiles"));
-
-/// An RFC 3966 `isub` value.
-static SUBADDRESS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:[a-zA-Z\d\-_.!~*'()/?:@&=+$,]|%[\da-fA-F]{2})+$").expect("the pattern compiles"));
-
-/// An RFC 3966 `ext` value: digits with visual separators.
-static EXTENSION_DIGITS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\d\-.()]*\d[\d\-.()]*$").expect("the pattern compiles"));
-
-/// An RFC 3966 `phone-context` that's a global number, such as `+31`.
-static GLOBAL_NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\+[\d\-.()]*\d[\d\-.()]*$").expect("the pattern compiles"));
-
-/// An RFC 3966 `phone-context` that's a domain name, such as `example.com`.
-static DOMAIN_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:[a-zA-Z\d]+(?:-*[a-zA-Z\d])*\.)*[a-zA-Z]+(?:-*[a-zA-Z\d])*\.?$").expect("the pattern compiles")
 });
 
 /// Reads `text`, with `hint` as the country a number without a `+` is dialed from.
@@ -121,45 +79,33 @@ pub(crate) fn parse(text: &str, hint: Option<&'static Metadata>) -> Result<Parse
         return Err(Error::NotANumber);
     }
 
-    let plus = number.starts_with(['+', '＋']);
-    if hint.is_none() && !plus {
-        return Err(Error::NoCountry);
-    }
-
-    let (mut digits, source) = if plus {
-        (normalize(number.trim_start_matches(['+', '＋'])), Source::Plus)
+    let digits = normalize(number);
+    let (digits, idd) = if number.starts_with(['+', '＋']) {
+        (digits.as_str(), false)
     } else {
-        strip_international_prefix(&normalize(number), hint)
-    };
-
-    let code = match (source, hint) {
-        (Source::Plus | Source::Idd, _) => {
-            if digits.len() <= MIN_NATIONAL {
-                return Err(Error::Invalid);
-            }
-            let (code, rest) = split_calling_code(&digits).ok_or(Error::Invalid)?;
-            digits = rest.to_string();
-            code
-        }
-        (_, Some(hint)) => {
+        let hint = hint.ok_or(Error::NoCountry)?;
+        let Some(rest) = strip_international_prefix(&digits, hint) else {
+            let code = hint.country_code();
             return match code_without_plus(&digits, hint) {
                 Some((national, carrier)) => {
-                    let mut parsed = finish(hint.country_code(), national, extension, Source::Number, None)?;
+                    let mut parsed = finish(code, &national, extension, None)?;
                     parsed.carrier = parsed.carrier.or(carrier);
                     Ok(parsed)
                 }
-                None => finish(hint.country_code(), digits, extension, Source::Default, Some(hint)),
+                None => finish(code, &digits, extension, Some(hint)),
             };
-        }
-        (_, None) => return Err(Error::NoCountry),
+        };
+        (rest, true)
     };
 
-    finish(code, digits, extension, source, None)
+    let (code, national) = split_calling_code(digits).ok_or(Error::Invalid)?;
+    let mut parsed = finish(code, national, extension, None)?;
+    parsed.idd = idd;
+
+    Ok(parsed)
 }
 
-/// Whether the whole of `text` is written as a phone number: digits with the punctuation the
-/// parser reads, an optional `+`, a vanity word such as `FLOWERS`, an extension, or a `tel:`
-/// URI, and nothing around it.
+/// Whether the whole of `text` is a number, with nothing around it.
 pub(crate) fn is_written_as_number(text: &str) -> bool {
     if text.chars().count() > MAX_INPUT {
         return false;
@@ -174,8 +120,7 @@ pub(crate) fn is_written_as_number(text: &str) -> bool {
     WRITTEN_NUMBER.is_match(number) && (letters == 0 || letters >= 3)
 }
 
-/// The digits of E.164 text without its `+`, such as `61012345678`, split into the calling code
-/// and the national number as written. Nothing is stripped, so a number reads back as written.
+/// E.164 digits without the `+`, split into the calling code and the national number as written.
 pub(crate) fn parse_e164(digits: &str) -> Result<Parsed, Error> {
     let (code, national) = split_calling_code(digits).ok_or(Error::Invalid)?;
 
@@ -188,19 +133,14 @@ pub(crate) fn parse_e164(digits: &str) -> Result<Parsed, Error> {
         national: national.to_string(),
         extension: None,
         carrier: None,
-        source: Source::Plus,
+        idd: false,
     })
 }
 
-/// Strips the national prefix of the hint country, or of the calling code's main country, where
-/// what's left is still a whole number, and checks the length.
-fn finish(
-    code: u16,
-    mut digits: String,
-    extension: Option<String>,
-    source: Source,
-    hint: Option<&Metadata>,
-) -> Result<Parsed, Error> {
+/// Strips the national prefix of the hint, or of the calling code's main country, where what's
+/// left is still a whole number, and checks the length.
+fn finish(code: u16, digits: &str, extension: Option<String>, hint: Option<&Metadata>) -> Result<Parsed, Error> {
+    let mut digits = digits.to_string();
     if digits.len() < MIN_NATIONAL {
         return Err(Error::Invalid);
     }
@@ -226,14 +166,12 @@ fn finish(
         national: digits,
         extension,
         carrier,
-        source,
+        idd: false,
     })
 }
 
-/// A `tel:` URI as a plain number: a `+` phone context goes in front and an extension stays,
-/// wherever it comes among the parameters. Every parameter must follow RFC 3966, and
-/// `phone-context`, `ext` and `isub` may each come once. A phone context must be a global
-/// number or a domain name. Other well-formed parameters are ignored.
+/// A `tel:` URI as a plain number, with a `+` phone context in front and the extension kept.
+/// Parameters must follow RFC 3966, and `phone-context`, `ext` and `isub` may each come once.
 fn from_tel_uri(text: &str) -> Result<String, Error> {
     let lower = text.to_ascii_lowercase();
     let start = if lower.starts_with("tel:") {
@@ -256,21 +194,24 @@ fn from_tel_uri(text: &str) -> Result<String, Error> {
             Some((name, value)) => (name, Some(value)),
             None => (parameter, None),
         };
-        if !PARAMETER_NAME.is_match(name) {
+        let matches = |pattern: &str| value.is_some_and(|value| cached(pattern).is_match(value));
+        if !cached(r"^[a-zA-Z\d-]+$").is_match(name) {
             return Err(Error::NotANumber);
         }
 
         let (slot, valid) = match name.to_ascii_lowercase().as_str() {
+            // A global number, such as `+31`, or a domain name.
             "phone-context" => (
                 &mut context,
-                value.is_some_and(|value| GLOBAL_NUMBER.is_match(value) || DOMAIN_NAME.is_match(value)),
+                matches(r"^\+[\d\-.()]*\d[\d\-.()]*$")
+                    || matches(r"^(?:[a-zA-Z\d]+(?:-*[a-zA-Z\d])*\.)*[a-zA-Z]+(?:-*[a-zA-Z\d])*\.?$"),
             ),
-            "ext" => (
-                &mut extension,
-                value.is_some_and(|value| EXTENSION_DIGITS.is_match(value)),
+            "ext" => (&mut extension, matches(r"^[\d\-.()]*\d[\d\-.()]*$")),
+            "isub" => (
+                &mut subaddress,
+                matches(r"^(?:[a-zA-Z\d\-_.!~*'()/?:@&=+$,]|%[\da-fA-F]{2})+$"),
             ),
-            "isub" => (&mut subaddress, value.is_some_and(|value| SUBADDRESS.is_match(value))),
-            _ if value.is_none_or(|value| PARAMETER_VALUE.is_match(value)) => continue,
+            _ if value.is_none() || matches(r"^(?:[a-zA-Z\d\-_.!~*'()\[\]/:&+$]|%[\da-fA-F]{2})+$") => continue,
             _ => return Err(Error::NotANumber),
         };
 
@@ -325,17 +266,12 @@ fn strip_extension(number: &str) -> (&str, Option<String>) {
     (&number[..start], extension)
 }
 
-/// Strips the hint country's international prefix, such as `00` or `011`. A calling code
-/// can't start with 0, so a prefix followed by one isn't stripped.
-fn strip_international_prefix(digits: &str, hint: Option<&Metadata>) -> (String, Source) {
-    let prefix = hint
-        .and_then(Metadata::international_prefix)
-        .and_then(|pattern| looking_at(pattern.as_str()).find(digits));
+/// The digits after the hint's international prefix, such as `00`. A calling code can't start
+/// with 0, so a prefix followed by one isn't stripped.
+fn strip_international_prefix<'a>(digits: &'a str, hint: &Metadata) -> Option<&'a str> {
+    let found = looking_at(hint.international_prefix()?.as_str()).find(digits)?;
 
-    match prefix {
-        Some(found) if !digits[found.end()..].starts_with('0') => (digits[found.end()..].to_string(), Source::Idd),
-        _ => (digits.to_string(), Source::Default),
-    }
+    Some(&digits[found.end()..]).filter(|rest| !rest.starts_with('0'))
 }
 
 /// The calling code at the start of the digits, and the rest.
@@ -350,11 +286,9 @@ fn split_calling_code(digits: &str) -> Option<(u16, &str)> {
     })
 }
 
-/// The national number when the digits start with the hint country's calling code without a
-/// `+`, such as `31 6 12345678` read in the Netherlands. A number that's whole as written,
-/// such as Rwanda's `250 123 456`, keeps its digits.
-/// The carrier code the national prefix held is kept, such as Brazil's `21` in
-/// `55 021 11 2345 6789`.
+/// The national number and carrier code when the digits start with the hint's calling code
+/// without a `+`, such as `31 6 12345678` in the Netherlands, unless they're whole as written,
+/// as Rwanda's `250 123 456` is.
 fn code_without_plus(digits: &str, hint: &Metadata) -> Option<(String, Option<String>)> {
     let rest = digits.strip_prefix(&hint.country_code().to_string())?;
     let (national, carrier) = strip_national_prefix(rest, hint);
@@ -365,9 +299,8 @@ fn code_without_plus(digits: &str, hint: &Metadata) -> Option<(String, Option<St
         .then(|| (national, carrier.filter(|code| !code.is_empty())))
 }
 
-/// Strips a national prefix, such as the 0 of `06 12345678`, unless the number as written is
-/// whole and what's left isn't, and returns the carrier code it held, such as Brazil's `21` in
-/// `0 21 11 2345 6789`. libphonenumber's `maybeStripNationalPrefixAndCarrierCode`.
+/// Strips a national prefix, such as the 0 of `06 12345678`, and returns the carrier code it
+/// held. libphonenumber's `maybeStripNationalPrefixAndCarrierCode`.
 fn strip_national_prefix(digits: &str, metadata: &Metadata) -> (String, Option<String>) {
     // Without a pattern of its own, the national prefix is the pattern.
     let pattern = match (metadata.national_prefix_for_parsing(), metadata.national_prefix()) {
@@ -380,13 +313,12 @@ fn strip_national_prefix(digits: &str, metadata: &Metadata) -> (String, Option<S
     };
     let general = metadata.descriptors().general();
     let viable = matches_pattern(general, digits);
-    let last_group = captures.get(captures.len() - 1).filter(|_| captures.len() > 1);
     let end = captures.get(0).map_or(0, |found| found.end());
 
     let first_group = || captures.get(1).map(|found| found.as_str().to_string());
 
     let (national, carrier) = match metadata.national_prefix_transform_rule() {
-        Some(rule) if last_group.is_some() => (
+        Some(rule) if captures.len() > 1 && captures.get(captures.len() - 1).is_some() => (
             format!("{}{}", expand(rule, &captures), &digits[end..]),
             first_group().filter(|_| captures.len() > 2),
         ),
@@ -418,30 +350,24 @@ fn expand(rule: &str, captures: &Captures<'_>) -> String {
     expanded
 }
 
-/// The country a number belongs to, such as Italy or the Vatican for +39 06 698 12345, or the
-/// calling code's own data for a non-geographic number. libphonenumber's
-/// `getRegionCodeForNumber`.
-pub(crate) fn region(code: u16, national: &str) -> Option<&'static Metadata> {
-    let all = DATABASE.by_code(&code)?;
-
-    if all.len() == 1 {
-        return all.first().copied();
-    }
-
-    all.into_iter().find(|metadata| match metadata.leading_digits() {
-        Some(pattern) => looking_at(pattern.as_str()).is_match(national),
-        None => number_type(metadata, national) != Type::Unknown,
-    })
-}
-
-/// The country that handed the number out, if any.
+/// The country that handed the number out, such as Italy or the Vatican for +39 06 698 12345.
+/// libphonenumber's `getRegionCodeForNumber`, for valid numbers.
 pub(crate) fn valid_region(code: u16, national: &str) -> Option<&'static Metadata> {
-    region(code, national).filter(|metadata| number_type(metadata, national) != Type::Unknown)
+    let all = DATABASE.by_code(&code)?;
+    let region = if all.len() == 1 {
+        all[0]
+    } else {
+        all.into_iter().find(|metadata| match metadata.leading_digits() {
+            Some(pattern) => looking_at(pattern.as_str()).is_match(national),
+            None => number_type(metadata, national) != Type::Unknown,
+        })?
+    };
+
+    (number_type(region, national) != Type::Unknown).then_some(region)
 }
 
-/// The country a number that's only possible belongs to: the first of the countries sharing its
-/// calling code, the main one first, whose numbers can have its length. It depends on the number
-/// alone, so a number reads back with the country it was parsed with.
+/// The first country sharing the calling code, the main one first, whose numbers can have the
+/// length. It depends on the number alone, so a number reads back with its country.
 pub(crate) fn possible_region(code: u16, national: &str) -> Option<&'static Metadata> {
     DATABASE
         .by_code(&code)?
@@ -504,9 +430,8 @@ pub(crate) fn number_type(metadata: &Metadata, national: &str) -> Type {
     }
 }
 
-/// How a length compares with the lengths a country's numbers have. libphonenumber's
-/// `testNumberLength` for any kind of number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// libphonenumber's `testNumberLength` for any kind of number.
+#[derive(PartialEq)]
 enum Length {
     Possible,
     LocalOnly,
@@ -580,11 +505,7 @@ pub(crate) fn is_dialable_from_abroad(metadata: &Metadata, national: &str) -> bo
         .is_none_or(|descriptor| !matches_number(descriptor, national))
 }
 
-/// The number as phonenumber holds it, with every digit as read.
-///
-/// # Errors
-///
-/// Fails when the digits don't fit phonenumber's 56 bits, as some 17 digit numbers don't.
+/// The number as phonenumber holds it. Some 17 digit numbers don't fit its 56 bits.
 pub(crate) fn phone_number(
     code: u16,
     national: &str,
@@ -614,17 +535,16 @@ fn matches_number(descriptor: &Descriptor, national: &str) -> bool {
         && matches_pattern(descriptor, national)
 }
 
-/// Whether the whole number matches a descriptor's pattern. phonenumber 0.3 only checks that
-/// the pattern matches from the start.
+/// phonenumber 0.3 only checks that the pattern matches from the start.
 fn matches_pattern(descriptor: &Descriptor, national: &str) -> bool {
-    anchored(&format!("^(?:{})$", descriptor.national_number().as_str())).is_match(national)
+    cached(&format!("^(?:{})$", descriptor.national_number().as_str())).is_match(national)
 }
 
 fn looking_at(pattern: &str) -> Regex {
-    anchored(&format!("^(?:{pattern})"))
+    cached(&format!("^(?:{pattern})"))
 }
 
-fn anchored(pattern: &str) -> Regex {
+fn cached(pattern: &str) -> Regex {
     static CACHE: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(Mutex::default);
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -634,7 +554,7 @@ fn anchored(pattern: &str) -> Regex {
             RegexBuilder::new(pattern)
                 .ignore_whitespace(true)
                 .build()
-                .expect("the phone data's patterns compile")
+                .expect("the pattern compiles")
         })
         .clone()
 }
@@ -654,8 +574,7 @@ fn ascii_digits(text: &str) -> String {
     text.chars().map(|c| decimal(c).unwrap_or(c)).collect()
 }
 
-/// A decimal digit in any script, such as Devanagari or full width, as an ASCII digit. Unicode
-/// keeps each script's digits in a run from 0 to 9, so the digit is its place in the run.
+/// A decimal digit in any script as an ASCII digit: its place in the script's run from 0 to 9.
 fn decimal(c: char) -> Option<char> {
     static DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\p{Nd}$").expect("the pattern compiles"));
     let is_digit = |c: char| DIGIT.is_match(c.encode_utf8(&mut [0; 4]));
