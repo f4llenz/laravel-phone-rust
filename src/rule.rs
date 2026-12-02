@@ -7,7 +7,11 @@ use crate::{Phone, PhoneType};
 /// Without countries, the number must come with its `+` and country code. With countries, a
 /// national number must be valid in one of them, and an international number must belong to
 /// one, unless the rule is [`international`](Self::international). A field next to the phone
-/// named `{field}_country`, such as `phone_country`, adds its value to the countries.
+/// named `{field}_country`, such as `phone_country`, adds its value to the countries, unless
+/// the rule is [`only_countries`](Self::only_countries).
+///
+/// A country the phone data doesn't know, such as `UK` instead of `GB`, fails every number, so a
+/// typo can't open the rule up.
 ///
 /// ```
 /// use laravel_phone::PhoneRule;
@@ -23,6 +27,7 @@ pub struct PhoneRule {
     countries: Vec<String>,
     country_field: Option<String>,
     international: bool,
+    only_countries: bool,
     lenient: bool,
     types: Vec<PhoneType>,
     not_types: Vec<PhoneType>,
@@ -35,7 +40,8 @@ impl PhoneRule {
         Self::default()
     }
 
-    /// Adds a country, as ISO 3166 letters in either case, such as `NL`.
+    /// Adds a country, as ISO 3166 letters in either case, such as `NL`. A code the phone data
+    /// doesn't know, such as `UK`, makes the rule fail every number.
     #[must_use]
     pub fn country(mut self, country: impl Into<String>) -> Self {
         self.countries.push(country.into());
@@ -55,6 +61,16 @@ impl PhoneRule {
     #[must_use]
     pub fn international(mut self) -> Self {
         self.international = true;
+        self
+    }
+
+    /// Makes the rule's countries the only ones a number may belong to. The request's country
+    /// field still picks which of them reads a national number first, but can't add one, and
+    /// [`international`](Self::international) no longer applies. Without countries, every number
+    /// fails.
+    #[must_use]
+    pub fn only_countries(mut self) -> Self {
+        self.only_countries = true;
         self
     }
 
@@ -94,12 +110,25 @@ impl PhoneRule {
     /// Whether `number` passes, with `field_country` as the value of the country field.
     #[must_use]
     pub fn passes(&self, number: &str, field_country: Option<&str>) -> bool {
-        // Unknown codes, such as `UK` or a stray `mobile`, are dropped, so they can't turn away
-        // international numbers as a country list nobody can be in.
+        // A code the rule was given that the data doesn't know, such as `UK`, is a mistake in the
+        // code, so the rule fails closed rather than quietly accepting more.
+        if self
+            .countries
+            .iter()
+            .any(|country| crate::country_id(country).is_none())
+            || (self.only_countries && self.countries.is_empty())
+        {
+            return false;
+        }
+
+        // An unknown code in the request, such as a stray `mobile`, is dropped, and with
+        // `only_countries` so is a known one the rule doesn't list.
+        let field_country = field_country
+            .filter(|country| crate::country_id(country).is_some())
+            .filter(|&country| !self.only_countries || self.lists(country));
         let countries: Vec<&str> = field_country
             .into_iter()
             .chain(self.countries.iter().map(String::as_str))
-            .filter(|country| crate::country_id(country).is_some())
             .collect();
         let parsed = if self.lenient {
             Phone::parse_lenient(number, &countries)
@@ -110,9 +139,20 @@ impl PhoneRule {
             return false;
         };
 
-        (self.international || countries.is_empty() || phone.is_of_country(&countries))
+        let belongs = if self.only_countries {
+            self.countries.iter().any(|country| phone.is_of_country(&[country]))
+        } else {
+            self.international || countries.is_empty() || phone.is_of_country(&countries)
+        };
+
+        belongs
             && (self.types.is_empty() || self.types.iter().any(|&kind| phone.is_type(kind)))
             && !self.not_types.iter().any(|&kind| phone.is_type(kind))
+    }
+
+    fn lists(&self, country: &str) -> bool {
+        let id = crate::country_id(country);
+        self.countries.iter().any(|listed| crate::country_id(listed) == id)
     }
 }
 

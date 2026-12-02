@@ -56,6 +56,12 @@ async fn a_phone_column_holds_e164_text() -> laravel::Result<()> {
             assert_eq!(contacts[0].phone.as_ref(), Some(&typed));
             assert_eq!(contacts[1].phone, None);
 
+            // A phone parsed leniently reads back.
+            let lenient = Phone::parse_lenient("12345678", &["AU"]).unwrap();
+            create!(Contact { phone: lenient.clone() }).await?;
+            let contacts = Contact::query().order_by(Contact::id).get().await?;
+            assert_eq!(contacts[2].phone.as_ref(), Some(&lenient));
+
             // Text that isn't an international number fails the read instead of panicking.
             laravel::db::default_connection()?
                 .query("UPDATE contacts SET phone = '0612345678' WHERE id = 1")

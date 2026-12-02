@@ -7,7 +7,7 @@ use phonenumber::metadata::DATABASE;
 use crate::{Error, Phone};
 
 /// The calling code the US, Canada and the Caribbean share.
-const NANPA: u16 = 1;
+pub(crate) const NANPA: u16 = 1;
 
 pub(crate) fn for_country(phone: &Phone, from: Id) -> Result<String, Error> {
     let metadata = DATABASE
@@ -15,13 +15,13 @@ pub(crate) fn for_country(phone: &Phone, from: Id) -> Result<String, Error> {
         .ok_or_else(|| Error::UnknownCountry(from.as_ref().to_string()))?;
     let code = phone.calling_code();
 
-    if phone.country_id() == Some(from) {
-        return Ok(phone.national());
-    }
-
-    // Within North America, a call to another country dials 1 and the national number.
+    // Within North America, a call dials 1 and the national number, within a country too.
     if code == NANPA && metadata.country_code() == NANPA {
         return Ok(format!("{NANPA} {}", phone.national()));
+    }
+
+    if phone.country_id() == Some(from) {
+        return Ok(phone.national());
     }
 
     // Countries that share a calling code, such as the UK and Jersey, dial each other nationally.

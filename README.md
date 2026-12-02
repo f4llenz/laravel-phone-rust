@@ -37,7 +37,9 @@ assert_eq!(phone.number_type(), PhoneType::Mobile);
 # Ok::<(), laravel_phone::Error>(())
 ```
 
-A number with a `+` and its country code reads as written, whatever countries you pass. A national number reads in each country in turn, and the first country it's valid in wins. Country codes are ISO 3166 letters in either case. `UK` isn't one; the United Kingdom is `GB`.
+A number with a `+` and its country code reads as written, whatever countries you pass. A national number reads in each country in turn, and the first country it's valid in wins. A number dialed with a country's international prefix, such as `0031 6 12345678` from Belgium, keeps its own country. Country codes are ISO 3166 letters in either case. `UK` isn't one; the United Kingdom is `GB`.
+
+Spaces around the number are ignored, and a `tel:` URI such as `tel:+31-20-123-4567;ext=12` reads too.
 
 ```rust
 use laravel_phone::{Error, Phone};
@@ -73,6 +75,8 @@ struct Signup {
 - Without countries, the number needs its `+` and country code.
 - With countries, a national number must be valid in one of them, and an international number must belong to one. `.international()` accepts international numbers from any country.
 - A field next to the phone named `{field}_country`, such as `phone_country`, adds its value to the countries. `.country_field("address.country")` reads another field instead. A country field can't add rules: an unknown code, such as `mobile` or `UK`, is skipped.
+- `.only_countries()` makes the rule's countries an allowlist. The country field then only picks which of them reads a national number first, and `.international()` no longer applies.
+- A country the rule is given that isn't a code, such as `.country("UK")`, fails every number, so a typo can't open the rule up.
 - `.mobile()`, `.fixed_line()`, `.kind(PhoneType::TollFree)` and `.not_kind(...)` check the kind of line.
 - `.lenient()` only checks the length, as `Phone::parse_lenient` does. A country the number is valid in still wins.
 
@@ -96,7 +100,7 @@ pub struct Contact {
 }
 ```
 
-It serializes to JSON as the same E.164 string.
+It serializes to JSON as the same E.164 string. Reading one back, from JSON or a column, only checks the length is possible, as `parse_lenient` does, so a leniently parsed phone reads back. Validate input with `PhoneRule` or `Phone::parse`.
 
 ### Formatting for another country
 
@@ -132,7 +136,8 @@ assert!(phone.is_type(PhoneType::FixedLine));
 
 - A number is valid when it's in a range the libphonenumber data says a country has handed out. The data is version 9.0.33. A new range, or a number made up for a test, can be rejected; `parse_lenient` accepts any possible length.
 - `format_for_country` doesn't add carrier codes, which some countries in Latin America dial.
-- `format_for_mobile_dialing` gives the national digits within the number's own country and E.164 from elsewhere. It doesn't know which numbers a country can't dial from abroad.
+- `format_for_mobile_dialing` gives the national digits within the number's own country and E.164 from elsewhere, without the extension. North American numbers dial as E.164 everywhere. It doesn't know which numbers a country can't dial from abroad, or the country rules libphonenumber has for Brazil, Mexico, Chile and Uzbekistan.
+- A national number only reads in a country it belongs to. With `US`, the Canadian `613 555 0123` is invalid rather than Canadian, and with `JE` a UK freephone number is too.
 - Non-geographic numbers, such as `+800` freephone numbers, have no country.
 
 ## Testing
