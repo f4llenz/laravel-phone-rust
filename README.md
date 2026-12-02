@@ -3,7 +3,7 @@
 [![crates.io](https://img.shields.io/crates/v/laravel-phone-rust.svg?style=flat-square)](https://crates.io/crates/laravel-phone-rust)
 [![docs.rs](https://img.shields.io/docsrs/laravel-phone-rust?style=flat-square)](https://docs.rs/laravel-phone-rust)
 
-Phone number validation, formatting and database columns for [Laravel for Rust](https://laravel.com/rust).
+Laravel Phone for Rust validates, formats and stores phone numbers in a [Laravel for Rust](https://laravel.com/rust) app.
 
 ## Installation
 
