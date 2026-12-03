@@ -7,6 +7,7 @@ description = "Laravel Phone for Rust: phone number validation, formatting and d
 authors = ["Mischa Sigtermans"]
 license = "MIT"
 repository = "https://github.com/mischasigtermans/laravel-phone-rust"
+homepage = "https://mischa.sigtermans.me/project/laravel-phone-rust"
 documentation = "https://docs.rs/laravel-phone-rust"
 readme = "README.md"
 keywords = ["phone", "laravel", "validation", "e164", "libphonenumber"]
