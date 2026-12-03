@@ -5,7 +5,7 @@
 
 Laravel Phone for Rust validates, formats and stores phone numbers in a [Laravel for Rust](https://laravel.com/rust) app.
 
-Try it live on [mischa.sigtermans.me](https://mischa.sigtermans.me/project/laravel-phone-rust).
+Try it live on [mischa.sigtermans.me](https://mischa.sigtermans.me/project/laravel-phone-rust#demo).
 
 ## Installation
 
