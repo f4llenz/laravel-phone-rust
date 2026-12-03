@@ -7,6 +7,8 @@ Laravel Phone for Rust validates, formats and stores phone numbers in a [Laravel
 
 Try it live on [mischa.sigtermans.me](https://mischa.sigtermans.me/project/laravel-phone-rust#demo).
 
+For [Laravel Go](https://laravel.com/go), see [laravel-phone-go](https://github.com/f4llenz/laravel-phone-go).
+
 ## Installation
 
 Requires Rust 1.99 and `laravel-rust` 0.1.
